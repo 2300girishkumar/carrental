@@ -1,0 +1,204 @@
+---
+- name: Prepare workspace, clone repos, build & push Docker images
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - group_vars/all.yml
+  vars:
+    workspace: "{{ workspace | default('/tmp/carrental_deploy') }}"
+    frontend_dir: "{{ workspace }}/frontend"
+    backend_dir: "{{ workspace }}/backend"
+    frontend_image: "{{ docker_registry }}/{{ dockerhub_namespace }}/carrental-frontend:{{ image_tag }}"
+    backend_image: "{{ docker_registry }}/{{ dockerhub_namespace }}/carrental-backend:{{ image_tag }}"
+  tasks:
+    - name: Ensure workspace exists
+      file:
+        path: "{{ workspace }}"
+        state: directory
+        mode: '0755'
+
+    - name: Clone frontend repo
+      git:
+        repo: "{{ git_repo_frontend }}"
+        dest: "{{ frontend_dir }}"
+        update: yes
+
+    - name: Clone backend repo
+      git:
+        repo: "{{ git_repo_backend }}"
+        dest: "{{ backend_dir }}"
+        update: yes
+
+    - name: Login to Docker registry
+      community.docker.docker_login:
+        registry_url: "{{ docker_registry }}"
+        username: "{{ dockerhub_username }}"
+        password: "{{ dockerhub_password }}"
+
+    - name: Build & push frontend image
+      community.docker.docker_image:
+        build:
+          path: "{{ frontend_dir }}"
+          dockerfile: Dockerfile
+        name: "{{ frontend_image }}"
+        push: yes
+
+    - name: Build & push backend image
+      community.docker.docker_image:
+        build:
+          path: "{{ backend_dir }}"
+          dockerfile: Dockerfile
+        name: "{{ backend_image }}"
+        push: yes
+
+- name: Deploy frontend & backend to Kubernetes
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - group_vars/all.yml
+  tasks:
+    - name: Ensure kubeconfig exists
+      stat:
+        path: "{{ kubeconfig_path }}"
+      register: kubecfg
+
+    - name: Fail if kubeconfig not found
+      fail:
+        msg: "kubeconfig not found at {{ kubeconfig_path }}. Provide a valid kubeconfig_path in group_vars/all.yml"
+      when: not kubecfg.stat.exists
+
+    - name: Create namespace
+      community.kubernetes.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ kube_namespace }}"
+
+    - name: Apply backend deployment
+      community.kubernetes.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/backend-deployment.yml.j2') | from_yaml }}"
+
+    - name: Apply backend service
+      community.kubernetes.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/backend-service.yml.j2') | from_yaml }}"
+
+    - name: Apply frontend deployment
+      community.kubernetes.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/frontend-deployment.yml.j2') | from_yaml }}"
+
+    - name: Apply frontend service
+      community.kubernetes.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/frontend-service.yml.j2') | from_yaml }}"
+
+    - name: Apply ingress if enabled
+      when: enable_ingress | bool
+      community.kubernetes.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/ingress.yml.j2') | from_yaml }}"
+
+    - name: Wait for frontend deployment to have available replicas
+      community.kubernetes.k8s_info:
+        kubeconfig: "{{ kubeconfig_path }}"
+        kind: Deployment
+        name: "{{ frontend_deployment_name }}"
+        namespace: "{{ kube_namespace }}"
+      register: frontend_deploy_info
+      until: frontend_deploy_info.resources | length > 0 and (frontend_deploy_info.resources[0].status.availableReplicas | default(0)) | int > 0
+      retries: 20
+      delay: 6
+
+    - name: Wait for backend deployment to have available replicas
+      community.kubernetes.k8s_info:
+        kubeconfig: "{{ kubeconfig_path }}"
+        kind: Deployment
+        name: "{{ backend_deployment_name }}"
+        namespace: "{{ kube_namespace }}"
+      register: backend_deploy_info
+      until: backend_deploy_info.resources | length > 0 and (backend_deploy_info.resources[0].status.availableReplicas | default(0)) | int > 0
+      retries: 20
+      delay: 6
+
+- name: Commit deploy artifacts and push to GitHub (optional)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - group_vars/all.yml
+  tasks:
+    - name: Prepare push workspace
+      file:
+        path: "{{ push_workspace }}"
+        state: directory
+
+    - name: Copy deploy files into push workspace
+      copy:
+        src: "{{ item.src }}"
+        dest: "{{ push_workspace }}/{{ item.dest }}"
+      loop:
+        - { src: 'group_vars/all.yml', dest: 'group_vars_all.yml' }
+        - { src: 'deploy_crm.yml', dest: 'deploy_crm.yml' }
+        - { src: 'templates/frontend-deployment.yml.j2', dest: 'templates/frontend-deployment.yml.j2' }
+        - { src: 'templates/frontend-service.yml.j2', dest: 'templates/frontend-service.yml.j2' }
+        - { src: 'templates/backend-deployment.yml.j2', dest: 'templates/backend-deployment.yml.j2' }
+        - { src: 'templates/backend-service.yml.j2', dest: 'templates/backend-service.yml.j2' }
+        - { src: 'templates/ingress.yml.j2', dest: 'templates/ingress.yml.j2' }
+        - { src: 'Dockerfile.frontend', dest: 'Dockerfile.frontend' }
+        - { src: 'Dockerfile.backend', dest: 'Dockerfile.backend' }
+        - { src: 'README.md', dest: 'README.md' }
+
+    - name: Init git repo if needed
+      command: git init
+      args:
+        chdir: "{{ push_workspace }}"
+      register: init_git
+      changed_when: "'Initialized empty Git repository' in init_git.stdout or init_git.rc == 0"
+
+    - name: Configure git user
+      command: git config user.name "{{ git_commit_user_name }}"
+      args:
+        chdir: "{{ push_workspace }}"
+
+    - name: Configure git email
+      command: git config user.email "{{ git_commit_user_email }}"
+      args:
+        chdir: "{{ push_workspace }}"
+
+    - name: Add files
+      command: git add -A
+      args:
+        chdir: "{{ push_workspace }}"
+
+    - name: Commit files
+      command: git commit -m "Ansible: add deploy artifacts (Dockerfiles, k8s templates, playbook)"
+      args:
+        chdir: "{{ push_workspace }}"
+      failed_when: false
+
+    - name: Add remote
+      command: git remote add origin "{{ git_push_remote }}"
+      args:
+        chdir: "{{ push_workspace }}"
+      ignore_errors: yes
+
+    - name: Push to remote
+      command: git push -u origin main --force
+      args:
+        chdir: "{{ push_workspace }}"
+      environment:
+        GIT_TERMINAL_PROMPT: "0"
+      register: push_result
+      failed_when: false

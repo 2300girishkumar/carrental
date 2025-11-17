@@ -1,0 +1,23 @@
+# Variables (store secrets securely in Vault in production)
+docker_registry: docker.io
+dockerhub_username: YOUR_DOCKERHUB_USERNAME
+dockerhub_password: YOUR_DOCKERHUB_PASSWORD
+dockerhub_namespace: YOUR_DOCKERHUB_NAMESPACE
+image_tag: latest
+
+git_repo_frontend: https://github.com/suneethabulla/carrental-frontend.git
+git_repo_backend: https://github.com/suneethabulla/carrental-backend.git
+git_push_remote: https://<GIT_TOKEN>@github.com/<your-org>/deploy-artifacts.git
+git_commit_user_name: "Ansible CI"
+git_commit_user_email: "ci@example.com"
+
+kubeconfig_path: ~/.kube/config
+kube_namespace: carrental
+enable_ingress: true
+ingress_host: carrental.example.com
+
+frontend_deployment_name: carrental-frontend
+backend_deployment_name: carrental-backend
+
+workspace: /tmp/carrental_deploy
+push_workspace: /tmp/carrental_push

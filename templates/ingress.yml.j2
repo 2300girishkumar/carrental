@@ -1,0 +1,33 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: carrental-ingress
+  namespace: {{ kube_namespace }}
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    # Uncomment below if using cert-manager for TLS
+    # cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  rules:
+    - host: {{ ingress_host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: carrental-frontend
+                port:
+                  number: 80
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: carrental-backend
+                port:
+                  number: 8080
+  # Uncomment and configure TLS block if you have cert-manager and a certificate
+  # tls:
+  #   - hosts:
+  #       - {{ ingress_host }}
+  #     secretName: carrental-tls

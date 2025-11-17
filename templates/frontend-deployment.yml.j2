@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ frontend_deployment_name }}
+  namespace: {{ kube_namespace }}
+  labels:
+    app: carrental-frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: carrental-frontend
+  template:
+    metadata:
+      labels:
+        app: carrental-frontend
+    spec:
+      containers:
+        - name: carrental-frontend
+          image: {{ docker_registry }}/{{ dockerhub_namespace }}/carrental-frontend:{{ image_tag }}
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
